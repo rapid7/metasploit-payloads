@@ -1458,6 +1458,10 @@ DWORD packet_transmit_response(DWORD result, Remote* remote, Packet* response)
 		Tlv targetTime = { 0 };
 		Tlv asyncLease = { 0 };
 		HttpTransportContext* asyncContext = NULL;
+		if (remote != NULL)
+		{
+			lock_acquire(remote->lock);
+		}
 		if (remote != NULL && remote->transport != NULL && (remote->transport->type & METERPRETER_TRANSPORT_HTTP))
 		{
 			asyncContext = (HttpTransportContext*)remote->transport->ctx;
@@ -1471,6 +1475,10 @@ DWORD packet_transmit_response(DWORD result, Remote* remote, Packet* response)
 		{
 			BOOL leaseActive = async_lease_is_active(asyncContext);
 			packet_add_tlv_bool(response, TLV_TYPE_ASYNC_LEASE_ENABLED, leaseActive);
+		}
+		if (remote != NULL)
+		{
+			lock_release(remote->lock);
 		}
 
 		packet_add_tlv_uint(response, TLV_TYPE_RESULT, result);
@@ -1520,8 +1528,14 @@ DWORD packet_transmit(Remote* remote, Packet* packet, PacketRequestCompletion* c
 	// Always add the UUID to the packet as well, so that MSF knows who and what we are
   	packet_add_tlv_raw(packet, TLV_TYPE_UUID, remote->uuid, UUID_SIZE);
 
+	lock_acquire(remote->lock);
 	do
 	{
+		if (remote->transport == NULL)
+		{
+			SetLastError(ERROR_CONNECTION_ABORTED);
+			break;
+		}
 		// If a completion routine was supplied and the packet has a request
 		// identifier, insert the completion routine into the list
 		if ((completion) && (packet_get_tlv_string(packet, TLV_TYPE_REQUEST_ID, &requestId) == ERROR_SUCCESS))
@@ -1536,6 +1550,7 @@ DWORD packet_transmit(Remote* remote, Packet* packet, PacketRequestCompletion* c
 	} while (0);
 
 	res = GetLastError();
+	lock_release(remote->lock);
 
 	if (encryptedPacket != NULL)
 	{

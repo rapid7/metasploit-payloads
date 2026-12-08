@@ -137,7 +137,9 @@ typedef struct _HttpTransportContext
 	THREAD* async_response_thread;        ///! Sole owner of HTTP response POST operations in async mode.
 	BOOL async_response_queueing;         ///! Whether HTTP responses must be queued for the response worker.
 	BOOL async_response_stop_when_idle;   ///! Whether the response worker exits after draining completed responses.
-	LONG async_active_commands;           ///! Number of async command workers that can still produce a response.
+	BOOL async_response_stopping;         ///! Reject new work while the transport is deinitialised.
+	BOOL async_response_destroying;       ///! Release the context after its last admitted command completes.
+	LONG async_active_commands;           ///! Command references protected by the response queue lock.
 
 	PCreateHttpRequest create_req;        ///! WinHTTP/WinINET specific request creation.
 	PSendHttpRequest send_req;            ///! WinHTTP/WinINET specifc request sending.

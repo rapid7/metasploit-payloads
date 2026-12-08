@@ -144,6 +144,7 @@ static void append_transport(Transport** list, Transport* newTransport)
 
 static void remove_transport(Remote* remote, Transport* oldTransport)
 {
+	lock_acquire(remote->lock);
 	// if we point to ourself, then we're the last one
 	if (remote->transport->next_transport == remote->transport)
 	{
@@ -163,6 +164,7 @@ static void remove_transport(Remote* remote, Transport* oldTransport)
 	}
 
 	oldTransport->transport_destroy(oldTransport);
+	lock_release(remote->lock);
 }
 
 static BOOL create_transports(Remote* remote, Packet* packet)
@@ -405,7 +407,9 @@ DWORD server_setup(MetsrvConfig* config, Packet* configPacket)
 					if (remote->transport->transport_init(remote->transport) != ERROR_SUCCESS)
 					{
 						dprintf("[SERVER] transport initialisation failed, moving to the next transport");
+						lock_acquire(remote->lock);
 						remote->transport = remote->transport->next_transport;
+						lock_release(remote->lock);
 
 						// when we have a list of transports, we'll iterate to the next one.
 						continue;
@@ -444,14 +448,18 @@ DWORD server_setup(MetsrvConfig* config, Packet* configPacket)
 					// that the transport has been created using the appropriate functions and that it is
 					// part of the transport list.
 					dprintf("[TRANS] Moving transport from 0x%p to 0x%p", remote->transport, remote->next_transport);
+					lock_acquire(remote->lock);
 					remote->transport = remote->next_transport;
 					remote->next_transport = NULL;
+					lock_release(remote->lock);
 				}
 				else
 				{
 					// move to the next one in the list
 					dprintf("[TRANS] Moving transport from 0x%p to 0x%p", remote->transport, remote->transport->next_transport);
+					lock_acquire(remote->lock);
 					remote->transport = remote->transport->next_transport;
+					lock_release(remote->lock);
 				}
 
 				// transport switching and failover both need to support the waiting functionality.
@@ -465,6 +473,9 @@ DWORD server_setup(MetsrvConfig* config, Packet* configPacket)
 					remote->next_transport_wait = 0;
 				}
 			}
+
+			// Final session shutdown may wait for handlers; transport failover above must not.
+			command_join_threads();
 
 			// clean up the transports
 			while (remote->transport)
