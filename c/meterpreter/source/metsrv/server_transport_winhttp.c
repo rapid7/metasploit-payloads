@@ -44,25 +44,46 @@ static DWORD THREADCALL async_http_response_worker(THREAD* thread)
 {
 	HttpTransportContext* ctx = (HttpTransportContext*)thread->parameter1;
 	AsyncHttpResponse* response = NULL;
+	BOOL stopping = FALSE;
+	BOOL idle = FALSE;
 
 	while (TRUE)
 	{
-		while ((response = (AsyncHttpResponse*)list_shift(ctx->async_response_queue)) != NULL)
+		while (response != NULL || (response = (AsyncHttpResponse*)list_shift(ctx->async_response_queue)) != NULL)
 		{
-			transmit_http_response(ctx, response->buffer, response->length);
+			DWORD result = transmit_http_response(ctx, response->buffer, response->length);
+			if (result != ERROR_SUCCESS)
+			{
+				dprintf("[ASYNC] Response transmission failed: %u", result);
+				// Retain ownership and preserve response order while waiting to retry.
+				if (!stopping && !event_poll(thread->sigterm, 1000))
+				{
+					continue;
+				}
+				stopping = TRUE;
+				dprintf("[ASYNC] Discarding undelivered response during transport shutdown");
+			}
 			async_http_response_free(response);
+			response = NULL;
 		}
 
 		if (event_poll(thread->sigterm, 0))
 		{
-			break;
+			stopping = TRUE;
 		}
-		if (ctx->async_response_stop_when_idle && InterlockedCompareExchange(&ctx->async_active_commands, 0, 0) == 0)
+		// Command completion holds this lock through its final event_signal. Joining
+		// this worker therefore also waits for command users of the queue and event.
+		lock_acquire(ctx->async_response_queue->lock);
+		idle = InterlockedCompareExchange(&ctx->async_active_commands, 0, 0) == 0
+			&& list_count(ctx->async_response_queue) == 0;
+		if ((stopping || ctx->async_response_stop_when_idle) && idle)
 		{
 			ctx->async_response_stop_when_idle = FALSE;
 			ctx->async_response_queueing = FALSE;
+			lock_release(ctx->async_response_queue->lock);
 			break;
 		}
+		lock_release(ctx->async_response_queue->lock);
 
 		event_poll(ctx->async_response_wake_event, 1000);
 	}
@@ -146,8 +167,6 @@ static VOID async_http_response_queue_stop(HttpTransportContext* ctx)
 {
 	AsyncHttpResponse* response = NULL;
 
-	ctx->async_response_queueing = FALSE;
-	ctx->async_response_stop_when_idle = FALSE;
 	if (ctx->async_response_thread != NULL)
 	{
 		thread_sigterm(ctx->async_response_thread);

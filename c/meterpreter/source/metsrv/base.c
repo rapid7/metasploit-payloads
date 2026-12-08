@@ -543,8 +543,11 @@ DWORD THREADCALL command_process_thread(THREAD * thread)
 	dprintf("[COMMAND] Executed inline -> Command: %p", command);
 	if (asyncContext != NULL)
 	{
+		// Keep teardown from observing completion until the final wake signal is done.
+		lock_acquire(asyncContext->async_response_queue->lock);
 		InterlockedDecrement(&asyncContext->async_active_commands);
 		event_signal(asyncContext->async_response_wake_event);
+		lock_release(asyncContext->async_response_queue->lock);
 	}
 
 	if (list_remove(commandThreadList, thread))
