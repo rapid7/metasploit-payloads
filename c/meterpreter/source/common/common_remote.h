@@ -136,7 +136,8 @@ typedef struct _HttpTransportContext
 	EVENT* async_response_wake_event;     ///! Event signaled when a completed response is queued.
 	THREAD* async_response_thread;        ///! Sole owner of HTTP response POST operations in async mode.
 	BOOL async_response_queueing;         ///! Whether HTTP responses must be queued for the response worker.
-	BOOL async_response_stop_when_idle;   ///! Whether the response worker exits after draining completed responses.
+	DWORD async_response_count;          ///! Responses owned by the queue or its worker.
+	DWORD async_response_bytes;          ///! Encoded bytes owned by the queue or its worker.
 	BOOL async_response_stopping;         ///! Reject new work while the transport is deinitialised.
 	BOOL async_response_destroying;       ///! Release the context after its last admitted command completes.
 	LONG async_active_commands;           ///! Command references protected by the response queue lock.

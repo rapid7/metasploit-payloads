@@ -120,17 +120,26 @@ DWORD async_calculate_sleep_ms(HttpTransportContext* ctx)
  * @brief Handle the COMMAND_ID_CORE_ASYNC_MODE request.
  * @param remote Pointer to the \c Remote instance.
  * @param packet Pointer to the incoming request \c Packet.
- * @returns Indication of success or failure.
+ * @param commandResult Receives the result sent in the response.
+ * @returns TRUE to continue dispatching commands.
  */
-DWORD request_core_async_mode(Remote* remote, Packet* packet)
+BOOL request_core_async_mode(Remote* remote, Packet* packet, DWORD* commandResult)
 {
 	Packet* response = met_api->packet.create_response(packet);
 	DWORD result = ERROR_SUCCESS;
+	if (response == NULL)
+	{
+		*commandResult = ERROR_NOT_ENOUGH_MEMORY;
+		return TRUE;
+	}
+
+	// Controls execute inline with dispatch. Keep selection, mutation and reply on
+	// the same transport while other command threads finish in the background.
+	lock_acquire(remote->lock);
 	Transport* transport = remote->transport;
-	BOOL stopResponseQueue = FALSE;
 
 	// Async mode is only supported on HTTP transports
-	if (!(transport->type & METERPRETER_TRANSPORT_HTTP))
+	if (transport == NULL || !(transport->type & METERPRETER_TRANSPORT_HTTP))
 	{
 		dprintf("[ASYNC] Async mode is only supported on HTTP transports");
 		result = ERROR_NOT_SUPPORTED;
@@ -143,15 +152,19 @@ DWORD request_core_async_mode(Remote* remote, Packet* packet)
 
 		if (enabled)
 		{
-			if (!async_http_response_queue_start(remote))
+			lock_acquire(ctx->async_response_queue->lock);
+			if (ctx->async_wake_event == NULL)
+			{
+				ctx->async_wake_event = CreateEvent(NULL, FALSE, FALSE, NULL);
+			}
+			if (ctx->async_wake_event == NULL || !async_http_response_queue_start(ctx))
 			{
 				dprintf("[ASYNC] Unable to start response queue");
 				result = ERROR_NOT_ENOUGH_MEMORY;
-				ctx->async_mode = FALSE;
+				lock_release(ctx->async_response_queue->lock);
 				goto respond;
 			}
 
-			ctx->async_mode = TRUE;
 			UINT pollInterval = met_api->packet.get_tlv_value_uint(packet, TLV_TYPE_ASYNC_POLL_INTERVAL);
 			UINT pollJitter = met_api->packet.get_tlv_value_uint(packet, TLV_TYPE_ASYNC_POLL_JITTER);
 			UINT workStart = met_api->packet.get_tlv_value_uint(packet, TLV_TYPE_ASYNC_WORK_START);
@@ -159,11 +172,11 @@ DWORD request_core_async_mode(Remote* remote, Packet* packet)
 			UINT workDays = met_api->packet.get_tlv_value_uint(packet, TLV_TYPE_ASYNC_WORK_DAYS);
 
 			// Apply poll interval (minimum 10 seconds to avoid spin)
-            if (pollInterval > ASYNC_POLL_MAX_SECONDS)
-            {
-                ctx->async_poll_interval = ASYNC_POLL_MAX_SECONDS;
-            }
-            else if (pollInterval >= 10)
+			if (pollInterval > ASYNC_POLL_MAX_SECONDS)
+			{
+				ctx->async_poll_interval = ASYNC_POLL_MAX_SECONDS;
+			}
+			else if (pollInterval >= 10)
 			{
 				ctx->async_poll_interval = pollInterval;
 			}
@@ -198,11 +211,8 @@ DWORD request_core_async_mode(Remote* remote, Packet* packet)
 			ctx->async_lease_ttl = 0;
 			ctx->async_lease_deadline_ticks = 0;
 
-			// Create the wake event (auto-reset) so sleeps can be interrupted
-			if (ctx->async_wake_event == NULL)
-			{
-				ctx->async_wake_event = CreateEvent(NULL, FALSE, FALSE, NULL);
-			}
+			ctx->async_mode = TRUE;
+			lock_release(ctx->async_response_queue->lock);
 
 			dprintf("[ASYNC] Async mode enabled: interval=%us, jitter=%u%%, hours=%u-%u, days=0x%02X",
 				ctx->async_poll_interval, ctx->async_poll_jitter,
@@ -210,26 +220,13 @@ DWORD request_core_async_mode(Remote* remote, Packet* packet)
 		}
 		else
 		{
-			ctx->async_mode = FALSE;
-			stopResponseQueue = TRUE;
+			// Cancel retries and queued replies before acknowledging rollback. A
+			// failing FIFO head must not gate the reply or keep accepting backlog.
+			async_http_response_queue_stop(ctx);
+			lock_acquire(ctx->async_response_queue->lock);
+			ctx->async_response_stopping = FALSE;
+			lock_release(ctx->async_response_queue->lock);
 			dprintf("[ASYNC] Async mode disabled");
-
-			// Signal the wake event to interrupt any in-progress async sleep
-			if (ctx->async_wake_event != NULL)
-			{
-				SetEvent(ctx->async_wake_event);
-				CloseHandle(ctx->async_wake_event);
-				ctx->async_wake_event = NULL;
-			}
-
-			ctx->async_poll_interval = 0;
-			ctx->async_poll_jitter = 0;
-			ctx->async_work_start = 0;
-			ctx->async_work_end = 0;
-			ctx->async_work_days = 0;
-			ctx->async_lease_active = FALSE;
-			ctx->async_lease_ttl = 0;
-			ctx->async_lease_deadline_ticks = 0;
 		}
 
 	respond:
@@ -237,12 +234,9 @@ DWORD request_core_async_mode(Remote* remote, Packet* packet)
 	}
 
 	met_api->packet.transmit_response(result, remote, response);
-	if (stopResponseQueue)
-	{
-		async_http_response_queue_stop_when_idle(remote);
-	}
-
-	return result;
+	lock_release(remote->lock);
+	*commandResult = result;
+	return TRUE;
 }
 
 /*!
@@ -263,20 +257,24 @@ DWORD request_core_get_target_time(Remote* remote, Packet* packet)
 
 /*!
  * @brief Acquire, renew, or release a controller-owned async job lease.
+ * @param commandResult Receives the result sent in the response.
+ * @returns TRUE to continue dispatching commands.
  */
-DWORD request_core_async_lease(Remote* remote, Packet* packet)
+BOOL request_core_async_lease(Remote* remote, Packet* packet, DWORD* commandResult)
 {
 	Packet* response = met_api->packet.create_response(packet);
 	DWORD result = ERROR_SUCCESS;
-	Transport* transport = remote->transport;
 	HttpTransportContext* ctx = NULL;
 
 	if (response == NULL)
 	{
-		return ERROR_NOT_ENOUGH_MEMORY;
+		*commandResult = ERROR_NOT_ENOUGH_MEMORY;
+		return TRUE;
 	}
 
-	if (!(transport->type & METERPRETER_TRANSPORT_HTTP))
+	lock_acquire(remote->lock);
+	Transport* transport = remote->transport;
+	if (transport == NULL || !(transport->type & METERPRETER_TRANSPORT_HTTP))
 	{
 		result = ERROR_NOT_SUPPORTED;
 	}
@@ -323,5 +321,7 @@ DWORD request_core_async_lease(Remote* remote, Packet* packet)
 
 	met_api->packet.add_tlv_bool(response, TLV_TYPE_ASYNC_LEASE_ENABLED, ctx != NULL && async_lease_is_active(ctx));
 	met_api->packet.transmit_response(result, remote, response);
-	return result;
+	lock_release(remote->lock);
+	*commandResult = result;
+	return TRUE;
 }
