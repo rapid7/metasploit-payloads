@@ -127,6 +127,7 @@ BOOL request_core_async_mode(Remote* remote, Packet* packet, DWORD* commandResul
 {
 	Packet* response = met_api->packet.create_response(packet);
 	DWORD result = ERROR_SUCCESS;
+	HttpTransportContext* drainingContext = NULL;
 	if (response == NULL)
 	{
 		*commandResult = ERROR_NOT_ENOUGH_MEMORY;
@@ -220,9 +221,15 @@ BOOL request_core_async_mode(Remote* remote, Packet* packet, DWORD* commandResul
 		}
 		else
 		{
-			// Cancel retries and queued replies before acknowledging rollback. A
-			// failing FIFO head must not gate the reply or keep accepting backlog.
-			async_http_response_queue_stop(ctx);
+			BOOL drain = met_api->packet.get_tlv_value_bool(packet, TLV_TYPE_ASYNC_DRAIN);
+			if (drain)
+			{
+				// Give the disable reply priority over the retained backlog. The
+				// mutex is recursive, so its synchronous send uses this same lock.
+				lock_acquire(ctx->async_response_send_lock);
+				drainingContext = ctx;
+			}
+			async_http_response_queue_stop(ctx, drain);
 			lock_acquire(ctx->async_response_queue->lock);
 			ctx->async_response_stopping = FALSE;
 			lock_release(ctx->async_response_queue->lock);
@@ -234,6 +241,10 @@ BOOL request_core_async_mode(Remote* remote, Packet* packet, DWORD* commandResul
 	}
 
 	met_api->packet.transmit_response(result, remote, response);
+	if (drainingContext != NULL)
+	{
+		lock_release(drainingContext->async_response_send_lock);
+	}
 	lock_release(remote->lock);
 	*commandResult = result;
 	return TRUE;

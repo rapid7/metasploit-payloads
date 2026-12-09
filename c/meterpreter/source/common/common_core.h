@@ -225,6 +225,7 @@ typedef enum
 	TLV_TYPE_TARGET_LOCAL_UNIX_TS  = TLV_VALUE(TLV_META_TYPE_QWORD,   739),   ///! Target local wall-clock seconds as UTC.
 	TLV_TYPE_ASYNC_LEASE_ENABLED   = TLV_VALUE(TLV_META_TYPE_BOOL,    740),   ///! Enable or release a rapid-poll job lease.
 	TLV_TYPE_ASYNC_LEASE_TTL       = TLV_VALUE(TLV_META_TYPE_UINT,    741),   ///! Job lease expiry timeout in seconds.
+	TLV_TYPE_ASYNC_DRAIN           = TLV_VALUE(TLV_META_TYPE_BOOL,    742),   ///! Preserve pending replies when disabling async mode.
 } TlvType;
 
 #ifndef QWORD

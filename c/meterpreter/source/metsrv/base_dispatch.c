@@ -11,7 +11,7 @@ static DWORD transmit_transport_response(Remote* remote, Packet* packet, DWORD r
 		HttpTransportContext* ctx = (HttpTransportContext*)remote->transport->ctx;
 		// Stop the old POST owner before replying. Queue acceptance cannot serve as
 		// the switch acknowledgment when deinitialization will discard that queue.
-		async_http_response_queue_stop(ctx);
+		async_http_response_queue_stop(ctx, FALSE);
 		lock_acquire(ctx->async_response_queue->lock);
 		ctx->async_response_stopping = FALSE;
 		lock_release(ctx->async_response_queue->lock);
