@@ -3,6 +3,7 @@
  * @brief Definitions that apply to almost any Meterpreter component.
  */
 #include "metsrv.h"
+#include "server_transport_winhttp.h"
 
 // TODO: move these to a header?
 // Local remote request implementors
@@ -47,6 +48,44 @@ DWORD remote_response_core_console_write(Remote *remote, Packet *packet)
 BOOL command_is_inline(Command *command, Packet *packet);
 DWORD command_validate_arguments(Command *command, Packet *packet);
 DWORD THREADCALL command_process_thread(THREAD * thread);
+
+/*! @brief A list of all admitted command threads, including suspended threads. */
+LIST* commandThreadList = NULL;
+
+typedef struct _CommandThreadContext
+{
+	Command* command;
+	HttpTransportContext* asyncContext;
+} CommandThreadContext;
+
+static DWORD THREADCALL command_process_thread_with_context(THREAD* thread)
+{
+	CommandThreadContext* context = (CommandThreadContext*)thread->parameter3;
+	BOOL cancelled = FALSE;
+	if (context->asyncContext != NULL)
+	{
+		lock_acquire(context->asyncContext->async_response_queue->lock);
+		cancelled = context->asyncContext->async_response_stopping;
+		lock_release(context->asyncContext->async_response_queue->lock);
+	}
+	DWORD result = ERROR_OPERATION_ABORTED;
+	if (cancelled)
+	{
+		packet_destroy((Packet*)thread->parameter2);
+	}
+	else
+	{
+		thread->parameter3 = context->command;
+		result = command_process_thread(thread);
+	}
+	async_http_command_complete(context->asyncContext);
+	free(context);
+	if (list_remove(commandThreadList, thread))
+	{
+		thread_destroy(thread);
+	}
+	return result;
+}
 
 
 /*!
@@ -243,9 +282,6 @@ DWORD command_deregister(Command *command)
 
 	return res;
 }
-
-/*! @brief A list of all command threads currenlty executing. */
-LIST * commandThreadList = NULL;
 
 /*!
  * @brief Block untill all running command threads have finished.
@@ -454,7 +490,7 @@ BOOL command_handle(Remote *remote, Packet *packet)
 			break;
 		}
 
-		// if either command is registered as inline, run them inline
+		// Run registered inline commands and local packets on the current thread.
 		if ((command && command_is_inline(command, packet))
 			|| packet->local)
 		{
@@ -466,12 +502,38 @@ BOOL command_handle(Remote *remote, Packet *packet)
 		{
 			dprintf("[DISPATCH] Executing in thread: %u", commandId);
 
-			cpt = thread_create(command_process_thread, remote, packet, command);
-			if (cpt)
+			CommandThreadContext* context = (CommandThreadContext*)calloc(1, sizeof(CommandThreadContext));
+			if (context != NULL)
 			{
-				dprintf("[DISPATCH] created command_process_thread 0x%08X, handle=0x%08X", cpt, cpt->handle);
-				thread_run(cpt);
+				context->command = command;
+				// Admit on the dispatch thread, before teardown or thread startup can race us.
+				if (!async_http_command_acquire(remote, &context->asyncContext))
+				{
+					free(context);
+					packet_transmit_empty_response(remote, packet, ERROR_OPERATION_ABORTED);
+					packet_destroy(packet);
+					break;
+				}
+				cpt = thread_create(command_process_thread_with_context, remote, packet, context);
+				if (commandThreadList == NULL)
+				{
+					commandThreadList = list_create();
+				}
+				if (cpt != NULL && commandThreadList != NULL && list_add(commandThreadList, cpt) && thread_run(cpt))
+				{
+					break;
+				}
+				if (cpt != NULL)
+				{
+					list_remove(commandThreadList, cpt);
+					thread_kill(cpt);
+					thread_destroy(cpt);
+				}
+				async_http_command_complete(context->asyncContext);
+				free(context);
 			}
+			packet_transmit_empty_response(remote, packet, ERROR_NOT_ENOUGH_MEMORY);
+			packet_destroy(packet);
 		}
 	} while (0);
 
@@ -516,26 +578,10 @@ DWORD THREADCALL command_process_thread(THREAD * thread)
 		return ERROR_INVALID_DATA;
 	}
 
-	if (commandThreadList == NULL)
-	{
-		commandThreadList = list_create();
-		if (commandThreadList == NULL)
-		{
-			return ERROR_INVALID_HANDLE;
-		}
-	}
-
-	list_add(commandThreadList, thread);
-
 	// invoke processing inline, passing in both commands
 	dprintf("[COMMAND] About to execute inline -> Command: %p", command);
 	command_process_inline(command, remote, packet);
 	dprintf("[COMMAND] Executed inline -> Command: %p", command);
-
-	if (list_remove(commandThreadList, thread))
-	{
-		thread_destroy(thread);
-	}
 	return ERROR_SUCCESS;
 }
 

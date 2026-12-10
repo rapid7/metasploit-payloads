@@ -120,6 +120,23 @@ All binaries are copied to the local `output` folder. All activites are done und
 * We aren't yet able to build the `python` and `powershell` extensions thanks to some assembly magic and COM nonsense. This is something we hope to resolve in the near future.
 * These binaries _might_ not be ABI compatible with binaries created with Visual Studio. There may be edge cases where memory is allocated in one location and freed in another, and hence if the allocators don't match you end up with pain and suffering. We'll be working on something to resolve this as well so that these binaries can be mixed and matched.
 
+## Async HTTP response lifetime
+
+With matching Framework and native Meterpreter versions, disabling async mode
+acknowledges the change synchronously and then attempts each pending reply once.
+A failed reply does not prevent later replies from being attempted. Forced
+transport shutdown still cancels outstanding replies, and older clients that do
+not request draining keep the existing cancellation behavior.
+
+The response queue holds at most 128 replies and 16 MiB of encoded data. Each
+reply has a five-minute retry deadline measured from its original enqueue time;
+disabling or re-enabling async mode does not renew it. Expired replies are
+discarded before another send attempt, and released reply buffers are wiped.
+The deadline is checked between synchronous HTTP operations. An operation already
+in progress must retain its buffer until the Windows API returns, so this is a
+retry deadline rather than a hard bound on process-memory residency during a
+blocked network call.
+
 # Testing
 
 There is currently no automated testing for meterpreter, but we're working on it.

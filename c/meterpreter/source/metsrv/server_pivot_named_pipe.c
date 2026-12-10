@@ -208,7 +208,12 @@ static DWORD read_pipe_to_packet(NamedPipeContext* ctx, LPBYTE source, DWORD sou
 		if (relayPacket)
 		{
 			dprintf("[PIVOT] Entire packet is ready, size is %u, offset is %u", ctx->packet_required_size, ctx->packet_buffer_offset);
-			ctx->remote->transport->packet_transmit(ctx->remote, ctx->packet_buffer, ctx->packet_required_size);
+			lock_acquire(ctx->remote->lock);
+			if (ctx->remote->transport != NULL)
+			{
+				ctx->remote->transport->packet_transmit(ctx->remote, ctx->packet_buffer, ctx->packet_required_size);
+			}
+			lock_release(ctx->remote->lock);
 		}
 		// TODO: error check?
 

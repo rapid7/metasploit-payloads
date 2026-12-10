@@ -1,5 +1,25 @@
 #include "metsrv.h"
 #include "base_inject.h"
+#include "server_transport_winhttp.h"
+
+static DWORD transmit_transport_response(Remote* remote, Packet* packet, DWORD result)
+{
+	lock_acquire(remote->lock);
+	if (result == ERROR_SUCCESS && remote->transport != NULL
+		&& (remote->transport->type & METERPRETER_TRANSPORT_HTTP))
+	{
+		HttpTransportContext* ctx = (HttpTransportContext*)remote->transport->ctx;
+		// Stop the old POST owner before replying. Queue acceptance cannot serve as
+		// the switch acknowledgment when deinitialization will discard that queue.
+		async_http_response_queue_stop(ctx, FALSE);
+		lock_acquire(ctx->async_response_queue->lock);
+		ctx->async_response_stopping = FALSE;
+		lock_release(ctx->async_response_queue->lock);
+	}
+	DWORD deliveryResult = packet_transmit_empty_response(remote, packet, result);
+	lock_release(remote->lock);
+	return deliveryResult;
+}
 
 DWORD get_migrate_context(LPDWORD contextSize, LPCOMMONMIGRATECONTEXT* contextBuffer)
 {
@@ -124,7 +144,7 @@ BOOL remote_request_core_transport_next(Remote* remote, Packet* packet, DWORD* r
 		*result = ERROR_SUCCESS;
 	}
 
-	packet_transmit_empty_response(remote, packet, *result);
+	transmit_transport_response(remote, packet, *result);
 	return *result == ERROR_SUCCESS ? FALSE : TRUE;
 
 }
@@ -145,7 +165,7 @@ BOOL remote_request_core_transport_prev(Remote* remote, Packet* packet, DWORD* r
 		*result = ERROR_SUCCESS;
 	}
 
-	packet_transmit_empty_response(remote, packet, *result);
+	transmit_transport_response(remote, packet, *result);
 	return *result == ERROR_SUCCESS ? FALSE : TRUE;
 }
 
@@ -217,7 +237,7 @@ BOOL remote_request_core_transport_sleep(Remote* remote, Packet* packet, DWORD* 
 	remote->next_transport_wait = seconds;
 	remote->next_transport = remote->transport;
 
-	packet_transmit_empty_response(remote, packet, ERROR_SUCCESS);
+	transmit_transport_response(remote, packet, ERROR_SUCCESS);
 	*result = ERROR_SUCCESS;
 
 	// exit out of the dispatch loop
@@ -229,7 +249,7 @@ BOOL remote_request_core_transport_change(Remote* remote, Packet* packet, DWORD*
 	Transport* transport = NULL;
 	*result = create_transport_from_request(remote, packet, &transport);
 
-	packet_transmit_empty_response(remote, packet, *result);
+	transmit_transport_response(remote, packet, *result);
 
 	if (*result == ERROR_SUCCESS)
 	{
