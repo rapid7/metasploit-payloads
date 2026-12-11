@@ -1348,6 +1348,31 @@ class TcpTransport(Transport):
         self.socket = socket
         self._cleanup_thread = None
         self._first_packet = True
+        # Set once this transport is seen running over SSL, so that
+        # reconnecting wraps the new socket in SSL again
+        self._use_ssl = False
+
+    @staticmethod
+    def _is_ssl_socket(sock):
+        try:
+            import ssl
+        except ImportError:
+            return False
+        return isinstance(sock, ssl.SSLSocket)
+
+    @staticmethod
+    def _wrap_ssl_socket(sock):
+        # Mirrors the reverse_tcp_ssl stager. The handler uses a self signed
+        # certificate, so the peer is not verified.
+        import ssl
+        if getattr(ssl, 'SSLContext', None) is None:
+            # Python < 2.7.9
+            return ssl.wrap_socket(sock)
+        protocol = getattr(ssl, 'PROTOCOL_TLS_CLIENT', getattr(ssl, 'PROTOCOL_TLS', ssl.PROTOCOL_SSLv23))
+        ssl_ctx = ssl.SSLContext(protocol)
+        ssl_ctx.check_hostname = False
+        ssl_ctx.verify_mode = ssl.CERT_NONE
+        return ssl_ctx.wrap_socket(sock)
 
     def _sock_cleanup(self, sock):
         remaining_time = self.communication_timeout
@@ -1383,12 +1408,22 @@ class TcpTransport(Transport):
                 sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             sock.settimeout(timeout)
             sock.connect((address, port))
+            if self._use_ssl:
+                try:
+                    sock = self._wrap_ssl_socket(sock)
+                except Exception:
+                    sock.close()
+                    raise
             sock.settimeout(None)
         self.socket = sock
         self._first_packet = True
         return True
 
     def _deactivate(self):
+        # The stager hands over an already established SSL socket, which is
+        # about to be dropped, so remember it for the next _activate
+        if self._is_ssl_socket(self.socket):
+            self._use_ssl = True
         cleanup = threading.Thread(target=self._sock_cleanup, args=(self.socket,))
         cleanup.run()
         self.socket = None
