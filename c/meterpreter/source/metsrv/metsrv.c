@@ -73,6 +73,9 @@ DWORD Init(MetsrvConfig* config)
 	case EXITFUNC_THREAD:
 		ExitThread(0);
 		break;
+	case EXITFUNC_NONE:
+		break;
+	case EXITFUNC_PROCESS:
 	default:
 		ExitProcess(0);
 		break;

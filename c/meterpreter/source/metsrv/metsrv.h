@@ -19,9 +19,10 @@
 #include "remote_dispatch.h"
 #include "libloader.h"
 
-#define EXITFUNC_SEH      0xEA320EFE
-#define EXITFUNC_THREAD   0x0A2A1DE0
-#define EXITFUNC_PROCESS  0x56A2B5F0
+#define EXITFUNC_SEH      0x1D399CD0
+#define EXITFUNC_THREAD   0xF031DB9B
+#define EXITFUNC_PROCESS  0x689F64CD
+#define EXITFUNC_NONE     0xF8E8D42E
 
 #include "../ReflectiveDLLInjection/inject/src/GetProcAddressR.h"
 #include "../ReflectiveDLLInjection/inject/src/LoadLibraryR.h"
