@@ -110,7 +110,7 @@ class TcpTransportReconnectTest(unittest.TestCase):
         transport.deactivate()
         with mock.patch.object(
             socket, "socket", return_value=raw_socket
-        ), mock.patch.object(ssl, "SSLContext", return_value=ssl_context):
+        ), mock.patch.object(ssl, "SSLContext", create=True, return_value=ssl_context):
             self.assertTrue(transport._activate())
 
         self.assertEqual(ssl_context.verify_mode, ssl.CERT_NONE)
