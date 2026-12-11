@@ -1370,7 +1370,9 @@ class TcpTransport(Transport):
             return ssl.wrap_socket(sock)
         protocol = getattr(ssl, 'PROTOCOL_TLS_CLIENT', getattr(ssl, 'PROTOCOL_TLS', ssl.PROTOCOL_SSLv23))
         ssl_ctx = ssl.SSLContext(protocol)
-        ssl_ctx.check_hostname = False
+        if hasattr(ssl_ctx, 'check_hostname'):
+            # Not available before Python 3.4
+            ssl_ctx.check_hostname = False
         ssl_ctx.verify_mode = ssl.CERT_NONE
         return ssl_ctx.wrap_socket(sock)
 

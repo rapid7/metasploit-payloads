@@ -99,6 +99,24 @@ class TcpTransportReconnectTest(unittest.TestCase):
         wrap_socket.assert_called_once_with(raw_socket)
         self.assertIs(transport.socket, ssl_socket)
 
+    def test_reconnect_works_when_ssl_context_has_no_check_hostname(self):
+        # Python 3.3 has ssl.SSLContext but no check_hostname attribute
+        transport = self.create_transport(mock.Mock(spec=ssl.SSLSocket))
+        raw_socket = mock.Mock(spec=socket.socket)
+        ssl_socket = mock.Mock(spec=ssl.SSLSocket)
+        ssl_context = mock.Mock(spec_set=["verify_mode", "wrap_socket"])
+        ssl_context.wrap_socket.return_value = ssl_socket
+
+        transport.deactivate()
+        with mock.patch.object(
+            socket, "socket", return_value=raw_socket
+        ), mock.patch.object(ssl, "SSLContext", return_value=ssl_context):
+            self.assertTrue(transport._activate())
+
+        self.assertEqual(ssl_context.verify_mode, ssl.CERT_NONE)
+        ssl_context.wrap_socket.assert_called_once_with(raw_socket)
+        self.assertIs(transport.socket, ssl_socket)
+
     def test_reconnect_closes_raw_socket_when_ssl_handshake_fails(self):
         transport = self.create_transport(mock.Mock(spec=ssl.SSLSocket))
         raw_socket = mock.Mock(spec=socket.socket)
