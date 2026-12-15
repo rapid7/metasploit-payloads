@@ -1399,7 +1399,7 @@ class TcpTransport(Transport):
         if not select.select([self.socket], [], [], 0.5)[0]:
             return bytes()
         packet = self.socket.recv(PACKET_HEADER_SIZE)
-        if packet == '':  # remote is closed
+        if len(packet) == 0:  # remote is closed
             self.request_retire = True
             return None
         if len(packet) != PACKET_HEADER_SIZE:
